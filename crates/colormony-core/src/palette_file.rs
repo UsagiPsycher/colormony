@@ -33,7 +33,9 @@ fn parse_gpl(text: &str) -> Vec<String> {
         .skip(1)
         .filter_map(|line| {
             let line = line.trim();
-            if line.is_empty() || line.starts_with('#') || line.contains(':') {
+            // Header lines (Name:, Columns:) fail the number parse below, so
+            // color names may contain anything, colons included.
+            if line.is_empty() || line.starts_with('#') {
                 return None;
             }
             let nums: Vec<u8> = line
@@ -85,6 +87,12 @@ mod tests {
     fn reads_krita_style_gpl() {
         let text = "GIMP Palette\nName: x\nColumns: 4\n#\n255   0   0\tRed\n  0 128 255\n";
         assert_eq!(parse(text), vec!["#ff0000", "#0080ff"]);
+    }
+
+    #[test]
+    fn color_names_may_contain_colons() {
+        let text = "GIMP Palette\nName: x\nColumns: 2\n#\n189 100  64\tTerrain: base\n 12  34  56\tShorts: marine\n";
+        assert_eq!(parse(text), vec!["#bd6440", "#0c2238"]);
     }
 
     #[test]

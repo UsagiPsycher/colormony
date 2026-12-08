@@ -510,7 +510,7 @@ document.querySelector(".tools")!.addEventListener("click", async (e) => {
         if (!found) return;
         if (!found.length) return say("No colors found in that file.");
         setPalette(found);
-        say(`Opened ${found.length} colors.`);
+        say(found.length > MAX_COLORS ? `Opened the first ${MAX_COLORS} of ${found.length} colors.` : `Opened ${found.length} colors.`);
         break;
       }
       case "save":
@@ -551,7 +551,7 @@ document.addEventListener("paste", async (e) => {
     say(`Added ${found[0]}.`);
   } else {
     setPalette(found);
-    say(`Pasted ${Math.min(found.length, MAX_COLORS)} colors.`);
+    say(found.length > MAX_COLORS ? `Pasted the first ${MAX_COLORS} of ${found.length} colors.` : `Pasted ${found.length} colors.`);
   }
 });
 
