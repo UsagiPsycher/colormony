@@ -7,8 +7,12 @@ import {
   openPalette,
   parseColors,
   savePalette,
+  shade,
+  suggestColors,
   type Lch,
+  type Light,
   type Proposal,
+  type Ramp,
   type Settings,
   type Swatch,
 } from "./api";
@@ -27,7 +31,17 @@ type State = {
   before: Lch[];
   selected: number;
   error: string | null;
+  tab: Tab;
+  light: Light;
+  seed: number;
+  suggestions: string[];
+  suggestionsLch: Lch[];
+  ramps: Ramp[];
 };
+
+type Tab = "harmonies" | "new" | "shading";
+const TABS: Tab[] = ["harmonies", "new", "shading"];
+const SUGGEST_COUNT = 6;
 
 const sample: Swatch[] = [
   { hex: "#e0ac69", locked: false },
@@ -38,24 +52,48 @@ const sample: Swatch[] = [
   { hex: "#27ae60", locked: false },
 ];
 
-function load(): Pick<State, "palette" | "settings"> {
-  const fallback = { palette: sample, settings: { strength: 0.25, unify: 0, value_gap: 0.04 } };
+type Saved = Pick<State, "palette" | "settings" | "tab" | "light">;
+
+function load(): Saved {
+  const fallback: Saved = {
+    palette: sample,
+    settings: { strength: 0.25, unify: 0, value_gap: 0.04 },
+    tab: "harmonies",
+    light: "warm",
+  };
   try {
     const raw = localStorage.getItem(STORE);
     if (!raw) return fallback;
     const saved = JSON.parse(raw);
     if (!Array.isArray(saved.palette)) return fallback;
-    return { palette: saved.palette, settings: { ...fallback.settings, ...saved.settings } };
+    return {
+      palette: saved.palette,
+      settings: { ...fallback.settings, ...saved.settings },
+      tab: TABS.includes(saved.tab) ? saved.tab : fallback.tab,
+      light: ["warm", "neutral", "cool"].includes(saved.light) ? saved.light : fallback.light,
+    };
   } catch {
     return fallback;
   }
 }
 
-const state: State = { ...load(), proposals: [], basis: [], before: [], selected: 0, error: null };
+const state: State = {
+  ...load(),
+  proposals: [],
+  basis: [],
+  before: [],
+  selected: 0,
+  error: null,
+  seed: 0,
+  suggestions: [],
+  suggestionsLch: [],
+  ramps: [],
+};
 let ring: string[] = [];
 
 function persist() {
-  localStorage.setItem(STORE, JSON.stringify({ palette: state.palette, settings: state.settings }));
+  const { palette, settings, tab, light } = state;
+  localStorage.setItem(STORE, JSON.stringify({ palette, settings, tab, light }));
 }
 
 function normalizeHex(v: string): string | null {
@@ -112,8 +150,35 @@ app.innerHTML = `
         </label>
       </div>
     </section>
-    <section class="results" aria-label="Harmonies">
-      <ul class="proposals" id="proposals"></ul>
+    <section class="results">
+      <div class="tabs" role="tablist" aria-label="Views">
+        <button type="button" role="tab" id="tab-harmonies" aria-controls="panel-harmonies" data-tab="harmonies">Harmonies</button>
+        <button type="button" role="tab" id="tab-new" aria-controls="panel-new" data-tab="new">New colors</button>
+        <button type="button" role="tab" id="tab-shading" aria-controls="panel-shading" data-tab="shading">Shading</button>
+      </div>
+      <div role="tabpanel" id="panel-harmonies" aria-labelledby="tab-harmonies">
+        <ul class="proposals" id="proposals"></ul>
+      </div>
+      <div role="tabpanel" id="panel-new" aria-labelledby="tab-new">
+        <div class="panel-head">
+          <label class="fits" title="New colors are picked inside this harmony's hue zones">
+            <span>Fits</span>
+            <select id="fits"></select>
+          </label>
+          <button type="button" class="use" id="shuffle" title="Show another set">Shuffle</button>
+        </div>
+        <ol class="offers" id="offers"></ol>
+      </div>
+      <div role="tabpanel" id="panel-shading" aria-labelledby="tab-shading">
+        <div class="panel-head">
+          <div class="seg" role="radiogroup" aria-label="Light">
+            <button type="button" role="radio" data-light="warm" title="Warm light (sun, lamp): highlights lean yellow, shadows lean blue">Warm light</button>
+            <button type="button" role="radio" data-light="neutral" title="White light: lightness and saturation change, hue stays">Neutral</button>
+            <button type="button" role="radio" data-light="cool" title="Cool light (overcast, moon): highlights lean blue, shadows lean warm">Cool light</button>
+          </div>
+        </div>
+        <ol class="ramps" id="ramps"></ol>
+      </div>
       <p class="status" id="status" role="status" aria-live="polite"></p>
     </section>
   </main>
@@ -127,6 +192,9 @@ const statusEl = document.getElementById("status")!;
 const wheelEl = document.getElementById("wheel") as HTMLCanvasElement;
 const valuesEl = document.getElementById("values") as HTMLCanvasElement;
 const picker = document.getElementById("picker") as HTMLInputElement;
+const fitsEl = document.getElementById("fits") as HTMLSelectElement;
+const offersEl = document.getElementById("offers") as HTMLOListElement;
+const rampsEl = document.getElementById("ramps") as HTMLOListElement;
 
 let toastTimer = 0;
 function say(text: string) {
@@ -252,7 +320,7 @@ document.querySelector(".knobs")!.addEventListener("input", (e) => {
 function renderProposals() {
   if (state.error) {
     listEl.innerHTML = "";
-    statusEl.textContent = state.error;
+    statusEl.textContent = shownError = state.error;
     return;
   }
   if (!state.basis.length) {
@@ -328,7 +396,9 @@ function select(i: number, sticky = true) {
     li.classList.toggle("is-selected", on);
     li.querySelector(".p-name")?.setAttribute("aria-pressed", String(on));
   });
+  fitsEl.value = String(i);
   draw();
+  if (state.tab === "new") refreshSuggestions();
 }
 
 // ---------- drawing ----------
@@ -345,6 +415,8 @@ function draw() {
     colorsBefore,
     colorsAfter: p?.colors ?? colorsBefore,
     locked,
+    extra: state.tab === "new" ? state.suggestionsLch : [],
+    extraColors: state.tab === "new" ? state.suggestions : [],
   });
   const lch = p?.lch ?? state.before;
   drawValues(
@@ -360,6 +432,7 @@ new ResizeObserver(() => draw()).observe(wheelEl);
 // ---------- compute ----------
 
 let timer = 0;
+let shownError: string | null = null;
 let ticket = 0;
 function schedule() {
   clearTimeout(timer);
@@ -376,6 +449,8 @@ async function compute() {
     state.error = null;
     renderProposals();
     statusEl.textContent = "Add a color, or paste a few hex codes.";
+    renderFits();
+    await refreshExtras();
     draw();
     return;
   }
@@ -390,7 +465,8 @@ async function compute() {
     state.proposals = proposals;
     state.error = null;
     state.selected = Math.min(state.selected, proposals.length - 1);
-    statusEl.textContent = "";
+    if (shownError && statusEl.textContent === shownError) statusEl.textContent = "";
+    shownError = null;
   } catch (err) {
     if (mine !== ticket) return;
     state.proposals = [];
@@ -401,6 +477,8 @@ async function compute() {
       : String(err);
   }
   renderProposals();
+  renderFits();
+  await refreshExtras();
   draw();
 }
 
@@ -477,10 +555,170 @@ document.addEventListener("paste", async (e) => {
   }
 });
 
+// ---------- tabs ----------
+
+const tabButtons = [...document.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+
+function renderTabs() {
+  for (const b of tabButtons) {
+    const on = b.dataset.tab === state.tab;
+    b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;
+    document.getElementById(`panel-${b.dataset.tab}`)!.hidden = !on;
+  }
+}
+
+function setTab(tab: Tab, focus = false) {
+  state.tab = tab;
+  persist();
+  renderTabs();
+  if (focus) document.getElementById(`tab-${tab}`)!.focus();
+  refreshExtras().then(draw);
+}
+
+const tabsEl = document.querySelector<HTMLElement>(".tabs")!;
+tabsEl.addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[role=tab]");
+  if (b) setTab(b.dataset.tab as Tab);
+});
+tabsEl.addEventListener("keydown", (e) => {
+  const i = TABS.indexOf(state.tab);
+  const keys: Record<string, number> = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: TABS.length - 1 };
+  const next = keys[e.key];
+  if (next === undefined) return;
+  e.preventDefault();
+  setTab(TABS[(next + TABS.length) % TABS.length], true);
+});
+
+// ---------- new colors ----------
+
+function addColor(hex: string) {
+  if (state.palette.length >= MAX_COLORS) return say(`${MAX_COLORS} colors at most.`);
+  state.palette.push({ hex, locked: false });
+  say(`Added ${hex}.`);
+  changed();
+}
+
+function renderFits() {
+  fitsEl.innerHTML = state.proposals.map((p, i) => `<option value="${i}">${p.name}</option>`).join("");
+  fitsEl.value = String(state.selected);
+  fitsEl.disabled = !state.proposals.length;
+}
+
+fitsEl.addEventListener("change", () => select(Number(fitsEl.value)));
+
+let suggestTicket = 0;
+async function refreshSuggestions() {
+  const mine = ++suggestTicket;
+  const p = state.proposals[state.selected];
+  let found: string[] = [];
+  let lch: Lch[] = [];
+  if (p) {
+    // Stay clear of both your colors and the harmonized ones.
+    const existing = [...new Set([...state.basis.map((s) => s.hex), ...p.colors])];
+    found = await suggestColors(existing, p.sectors, SUGGEST_COUNT, state.seed);
+    lch = await describe(found);
+  }
+  if (mine !== suggestTicket) return;
+  state.suggestions = found;
+  state.suggestionsLch = lch;
+  renderOffers();
+  draw();
+}
+
+function renderOffers() {
+  const full = state.palette.length >= MAX_COLORS;
+  offersEl.innerHTML = state.suggestions
+    .map(
+      (c) => `
+      <li class="offer">
+        <button type="button" class="offer-chip" style="--c:${c}" data-add="${c}" ${full ? "disabled" : ""} title="Add ${c} to the palette"><span class="sr">Add ${c} to the palette</span></button>
+        <span class="code">${c}</span>
+      </li>`,
+    )
+    .join("");
+}
+
+offersEl.addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-add]");
+  if (b) addColor(b.dataset.add!);
+});
+
+document.getElementById("shuffle")!.addEventListener("click", () => {
+  state.seed += 1;
+  refreshSuggestions();
+});
+
+// ---------- shading ----------
+
+const LIGHTS: Light[] = ["warm", "neutral", "cool"];
+const segEl = document.querySelector<HTMLElement>(".seg")!;
+
+async function refreshRamps() {
+  const hexes = state.basis.map((s) => s.hex);
+  state.ramps = hexes.length ? await shade(hexes, state.light) : [];
+  renderRamps();
+}
+
+function renderRamps() {
+  for (const b of segEl.querySelectorAll<HTMLButtonElement>("[data-light]")) {
+    const on = b.dataset.light === state.light;
+    b.setAttribute("aria-checked", String(on));
+    b.tabIndex = on ? 0 : -1;
+  }
+  const full = state.palette.length >= MAX_COLORS;
+  const cell = (c: string, label: string) =>
+    `<button type="button" class="shade" style="--c:${c}" data-add="${c}" ${full ? "disabled" : ""} title="${label}: ${c}. Add to the palette"><span class="sr">Add ${label.toLowerCase()} ${c}</span></button>`;
+  rampsEl.innerHTML = state.ramps
+    .map(
+      (r) => `
+      <li class="ramp">
+        ${r.highlights.map((c, i) => cell(c, i === 0 ? "Highlight" : "Light")).join("")}
+        <span class="shade is-base" style="--c:${r.base}" title="Your color: ${r.base}"></span>
+        ${r.shadows.map((c, i) => cell(c, ["Shade", "Shadow", "Deep shadow"][i])).join("")}
+      </li>`,
+    )
+    .join("");
+}
+
+rampsEl.addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-add]");
+  if (b) addColor(b.dataset.add!);
+});
+
+function setLight(light: Light, focus = false) {
+  state.light = light;
+  persist();
+  refreshRamps().then(() => {
+    if (focus) segEl.querySelector<HTMLElement>(`[data-light="${light}"]`)!.focus();
+  });
+}
+
+segEl.addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-light]");
+  if (b) setLight(b.dataset.light as Light);
+});
+segEl.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+  e.preventDefault();
+  const i = LIGHTS.indexOf(state.light) + (e.key === "ArrowRight" ? 1 : -1);
+  setLight(LIGHTS[(i + LIGHTS.length) % LIGHTS.length], true);
+});
+
+async function refreshExtras() {
+  try {
+    if (state.tab === "new") await refreshSuggestions();
+    if (state.tab === "shading") await refreshRamps();
+  } catch (err) {
+    say(String(err));
+  }
+}
+
 // ---------- start ----------
 
 renderPalette();
 renderSettings();
+renderTabs();
 hueRing(0.72, 0.12, 360)
   .then((r) => (ring = r))
   .finally(compute);

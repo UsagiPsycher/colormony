@@ -9,7 +9,9 @@ Colormony is a desktop tool that harmonizes a color palette. You put in rough co
 1. Add colors with the + chip, type hex codes, or paste a list of hex codes anywhere (Ctrl+V). Open… reads `.gpl` palettes and any text file that contains `#rrggbb` codes.
 2. Look at the proposals. Each one keeps your locked colors and moves the others into one harmony type. The top half of each chip shows your color and the bottom half shows the proposed color. Proposals are sorted by how much they change the palette.
 3. Click a proposed color to keep it. Colormony locks it and recomputes the other colors around it. Use all takes the whole proposal.
-4. Save .gpl writes a palette that GIMP, Krita, Inkscape and Aseprite can open. Copy hex copies the codes.
+4. **New colors** proposes six colors that fit the selected harmony and differ from the ones you have. Shuffle shows another set. Click one to add it to the palette.
+5. **Shading** gives each color two lights and three shadows. Click one to add it to the palette.
+6. Save .gpl writes a palette that GIMP, Krita, Inkscape and Aseprite can open. Copy hex copies the codes.
 
 The wheel shows the selected harmony. Gray wedges are the hue zones and lines show how far each color moved. Squares are locked colors. The bar next to the wheel shows lightness (value).
 
@@ -19,11 +21,23 @@ Settings:
 - **Shared light**: mixes a little of the locked colors into the others, the way one colored light or a glaze ties a painting together.
 - **Value spacing**: the smallest lightness gap between two colors, so that no two colors read as the same value.
 
+Shading follows the painter's habit of shifting hue rather than adding black or white:
+
+- **Warm light** (sun, lamp): lights lean yellow, shadows lean blue-violet. Yellows go through ochre and brown in shadow instead of olive.
+- **Cool light** (overcast sky, moon): lights lean blue, shadows lean orange.
+- **Neutral**: only lightness and saturation change.
+
+In every mode, saturation rises a little in the first shadow step and drops in deep shadow and in highlights.
+
+![Shading ramps under warm light for a six-color palette](docs/shading.png)
+
 ## How it works
 
 All math is done in OKLCH ([Ottosson, 2020](https://bottosson.github.io/posts/oklab/)), where equal distances look roughly equally different.
 
 The hue zones are Matsuda's harmony types (i, V, L, I, T, Y, X), as used in Cohen-Or et al., *Color Harmonization*, SIGGRAPH 2006. For each type, Colormony tries every rotation in 0.5° steps. It keeps the rotations where every locked color sits inside a zone, then picks the one that needs the smallest total move for the free colors, weighted by chroma. Grays have no hue, so they are not moved around the wheel. Results that leave the sRGB gamut have their chroma reduced while keeping hue and lightness.
+
+New colors are picked from a grid inside the harmony's hue zones, with chroma up to the palette's own maximum. Each pick is the candidate farthest from the palette and from earlier picks, weighted by a seeded random factor. The same seed always gives the same set, and Shuffle moves to the next seed.
 
 The algorithm is in `crates/colormony-core` and has no dependencies. The desktop app is Tauri 2 (`src-tauri`) with a TypeScript front end (`src`).
 

@@ -12,6 +12,9 @@ export type WheelInput = {
   colorsBefore: string[];
   colorsAfter: string[];
   locked: boolean[];
+  /** Candidate colors, drawn as diamonds. */
+  extra: Lch[];
+  extraColors: string[];
 };
 
 function point(cx: number, cy: number, r: number, lch: Lch) {
@@ -93,6 +96,21 @@ export function drawWheel(canvas: HTMLCanvasElement, w: WheelInput) {
     ctx.fill();
     ctx.strokeStyle = "rgba(0,0,0,0.6)";
     ctx.lineWidth = 1;
+    ctx.stroke();
+  });
+
+  w.extra.forEach((e, i) => {
+    const p = point(cx, cy, r, e);
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y - 9);
+    ctx.lineTo(p.x + 9, p.y);
+    ctx.lineTo(p.x, p.y + 9);
+    ctx.lineTo(p.x - 9, p.y);
+    ctx.closePath();
+    ctx.fillStyle = w.extraColors[i];
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "#ffffff";
     ctx.stroke();
   });
 

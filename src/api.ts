@@ -46,3 +46,11 @@ export async function savePalette(hexes: string[]): Promise<boolean> {
   await invoke("write_palette", { path, name, hexes });
   return true;
 }
+
+export type Light = "warm" | "neutral" | "cool";
+export type Ramp = { highlights: string[]; base: string; shadows: string[] };
+
+export const suggestColors = (palette: string[], sectors: Sector[], count: number, seed: number) =>
+  invoke<string[]>("suggest_colors", { palette, sectors, count, seed });
+
+export const shade = (hexes: string[], light: Light) => invoke<Ramp[]>("shade", { hexes, light });
